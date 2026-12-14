@@ -1,0 +1,115 @@
+# .github/workflows/build.yml
+name: Build Windows EXE
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          components: rust-src
+
+      # 依赖缓存，避免每次全量重新编译 gpui
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      # 确保 Visual Studio 环境变量正确设置
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          version: latest
+
+      # 可选：显式指定 fxc.exe 路径（如果自动查找失败）
+      - name: Find fxc.exe
+        run: |
+          $fxc = Get-Command fxc.exe -ErrorAction SilentlyContinue
+          if ($fxc) {
+            echo "GPUI_FXC_PATH=$($fxc.Source)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Found fxc.exe at: $($fxc.Source)"
+          } else {
+            Write-Host "fxc.exe not in PATH, will try registry lookup"
+          }
+        shell: pwsh
+
+      - name: Build release
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo build --release --message-format=short 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -eq 0) {
+            "BUILD_RESULT=ok" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            exit 0
+          }
+          "BUILD_RESULT=failed" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $pattern = '^(?<file>.+?):(?<line>\d+):(?<col>\d+): (?<msg>error.*)$'
+          $errors = Select-String -Path build.log -Pattern $pattern
+          foreach ($m in ($errors | Select-Object -First 40)) {
+            $g = $m.Matches[0].Groups
+            $file = $g['file'].Value -replace '\\', '/'
+            $msg = $g['msg'].Value -replace '%', '%25'
+            Write-Output "::error file=$file,line=$($g['line'].Value)::$msg"
+          }
+          exit 1
+
+      - name: Test
+        if: env.BUILD_RESULT == 'ok'
+        shell: pwsh
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo test --release 2>&1 | Tee-Object -FilePath test.log
+          if ($LASTEXITCODE -eq 0) {
+            "TEST_RESULT=ok" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            exit 0
+          }
+          "TEST_RESULT=failed" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          exit 1
+
+      - name: Collect artifact
+        if: env.BUILD_RESULT == 'ok'
+        run: |
+          mkdir dist
+          copy target\release\hosts-manager.exe dist\
+
+      - uses: actions/upload-artifact@v4
+        if: env.BUILD_RESULT == 'ok'
+        with:
+          name: hosts-manager-windows
+          path: dist/hosts-manager.exe
+
+      # 无论成功失败都把日志推到 ci-logs 分支，便于直接用 git 查看（不占用 API 配额）
+      - name: Publish CI logs
+        if: always()
+        shell: pwsh
+        run: |
+          $result = "build=$($env:BUILD_RESULT) test=$($env:TEST_RESULT)"
+          Write-Output $result
+          git config user.email "ci-bot@users.noreply.github.com"
+          git config user.name "ci-bot"
+          git checkout -b ci-logs
+          New-Item -ItemType Directory -Force logs | Out-Null
+          $result | Out-File -FilePath logs/status.txt -Encoding utf8
+          if (Test-Path build.log) { Copy-Item build.log logs/build.log }
+          if (Test-Path test.log) { Copy-Item test.log logs/test.log }
+          if (Test-Path dist\hosts-manager.exe) {
+            $size = (Get-Item dist\hosts-manager.exe).Length / 1MB
+            ("exe size: {0:N2} MB" -f $size) | Out-File -FilePath logs/size.txt -Encoding utf8
+          }
+          # 仓库里还没有 Cargo.lock 时，把本次构建锁定的依赖版本带出来，
+          # 方便提交进 main 实现可复现构建
+          if (Test-Path Cargo.lock) { Copy-Item Cargo.lock logs/Cargo.lock }
+          git add -f logs
+          git commit -m "ci: logs $result [skip ci]"
+          git push -f origin ci-logs
