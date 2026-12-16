@@ -1,0 +1,13 @@
+   Compiling hosts-manager v0.1.0 (D:\a\hosts-manager-gpui\hosts-manager-gpui)
+    Finished `release` profile [optimized] target(s) in 21.32s
+     Running unittests src\main.rs (target\release\build\hosts-manager/cea42f4b4a000228\out\hosts_manager-cea42f4b4a000228.exe)
+
+running 5 tests
+test manager::tests::add_entry_keeps_only_one_enabled ... ok
+test manager::tests::rename_and_remove_domain ... ok
+test manager::tests::validate_ip_rejects_invalid_values ... ok
+test manager::tests::managed_block_roundtrip ... ok
+test manager::tests::write_hosts_preserves_foreign_lines ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
